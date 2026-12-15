@@ -36,7 +36,7 @@ var HEADERS = {
   '일정메모': ['날짜', '위치', '내용'],
   '공휴일': ['날짜', '이름'],
   '체크인로그': ['체크시각', '지점', '이름', '구분', '결과', '위도', '경도', '정확도(m)', '매장까지(m)'],
-  '출퇴근기록': ['날짜', '지점', '이름', '출근', '퇴근', '메모', '휴게기록'],
+  '출퇴근기록': ['날짜', '지점', '이름', '출근', '퇴근', '메모', '휴게기록', '근무메모'],
   '근무내역': ['월', '날짜', '요일', '지점', '이름', '구분', '파트', '예정시작', '예정종료', '예정(분)',
             '출근', '퇴근', '실근무(분)', '인정(분)', '차이(분)', '지각(분)', '상태', '메모', '휴게(분)', '예상인정(분)'],
   '주휴수당': ['귀속월', '주시작', '주종료', '이름', '구분', '소정근로(분)', '근무일수', '결근', '15시간이상', '개근',
@@ -209,6 +209,7 @@ function nightly() {
 function onEdit(e) {
   try {
     var name = e.range.getSheet().getName();
+    if (name === SH.cmp) { onCompareEdit_(e); return; }
     if (name !== SH.sched && name !== SH.att && name !== SH.staff && name !== SH.hol) return;
     var months = {};
     if (name === SH.sched || name === SH.att) {
@@ -467,7 +468,9 @@ function evaluate_(g, ctx) {
   var cg = ctx.settings.creditGrace || 0;
   var cIn = tin != null && S != null && tin > S && tin - S < cg ? S : tin;
   var cOut = tout != null && E != null && tout < E && E - tout < cg ? E : tout;
-  var credited = tin != null && tout != null ? Math.max(0, overlap_(cIn, cOut, intervals) - breakUsed) : null;
+  // 근무메모로 '휴게 없이 근무'를 고르면 그만큼 인정·급여에 더함 (30분 / 1시간)
+  var noBreakAdd = noBreakAdd_(g.att && g.att.note);
+  var credited = tin != null && tout != null ? Math.max(0, overlap_(cIn, cOut, intervals) - breakUsed) + noBreakAdd : null;
   planned = Math.max(0, planned - ruleBreak);
   var late = tin != null && deadline != null ? Math.max(0, tin - deadline) : 0;
 
@@ -520,7 +523,9 @@ function evaluate_(g, ctx) {
     memo: memo.join(' / '),
     breakMin: tin != null && tout != null ? breakUsed : (ruleBreak || ''),
     // 예상 인정(분): 출퇴근을 다 찍은 날은 실제 인정, 아직 안 온 날·기록이 없는 날(결근·누락 포함)은 스케줄대로 일한 걸로
-    expected: credited != null && tout != null ? credited : planned,
+    expected: credited != null && tout != null ? credited : planned + noBreakAdd,
+    note: g.att ? (g.att.note || '') : '',
+    noBreakAdd: noBreakAdd,
     breakOpen: breakOpen,
     breaks: g.att ? (g.att.brk || '') : ''
   };
@@ -532,7 +537,16 @@ function schedObj_(r) {
   return { date: normDate_(r[0]), store: r[1], name: String(r[2]).trim(), part: r[3], start: fmtMin_(toMin_(r[4])), end: fmtMin_(toMin_(r[5])), memo: r[6] };
 }
 function attObj_(r) {
-  return { date: normDate_(r[0]), store: r[1], name: String(r[2]).trim(), 'in': r[3], out: r[4], memo: r[5], brk: r[6] || '' };
+  return { date: normDate_(r[0]), store: r[1], name: String(r[2]).trim(), 'in': r[3], out: r[4], memo: r[5], brk: r[6] || '', note: r[7] || '' };
+}
+
+/** 근무메모 → 휴게 없이 일해서 더해 줄 분 */
+var NOTE_OPTIONS = ['30분 휴게 없이 근무', '1시간 휴게 없이 근무', '직접 입력'];
+function noBreakAdd_(note) {
+  var t = String(note || '').trim();
+  if (t === NOTE_OPTIONS[0]) return 30;
+  if (t === NOTE_OPTIONS[1]) return 60;
+  return 0;
 }
 
 /** 근무(스케줄) 시간(분) → 빼야 할 휴게(분). 5:00 이상 30분, 7:00 이상 1시간 */
@@ -582,7 +596,7 @@ function computeRange_(from, to, data) {
       var prep0 = st0.type === '직원' ? settings.prepStaff : settings.prepPart;
       var s0 = Math.min.apply(null, g0.shifts.map(function (x) { return toMin_(x.start); }));
       var e0 = Math.max.apply(null, g0.shifts.map(function (x) { return toMin_(x.end); }));
-      a = { date: a.date, store: a.store, name: a.name, 'in': fmtMin_(s0 - prep0), out: fmtMin_(e0), memo: a.memo, brk: a.brk };
+      a = { date: a.date, store: a.store, name: a.name, 'in': fmtMin_(s0 - prep0), out: fmtMin_(e0), memo: a.memo, brk: a.brk, note: a.note };
     }
     if (!groups[k]) { groups[k] = { date: a.date, store: a.store, name: a.name, shifts: [], att: null }; order.push(k); }
     groups[k].att = a;
@@ -626,6 +640,67 @@ function rebuildMonth_(ym) {
   // 이 달 날짜는 이번 달 또는 다음 달에 끝나는 주에 속하므로 두 달 다 주휴수당 갱신
   rebuildWeekly_(ym);
   rebuildWeekly_(nextYm_(ym));
+  try { refreshCompareMemo_(); } catch (e) {}
+}
+
+/* =========================================================
+ * 알바근무비교: 근무메모 드롭다운 (S열)
+ *  - 월·이름을 바꾸거나 근무내역을 다시 계산하면 그 사람의 근무메모를 S열에 채움
+ *  - S열에서 고르거나 적으면 출퇴근기록 '근무메모'에 저장하고 다시 계산
+ * ======================================================= */
+var CMP_FIRST_ROW = 10, CMP_MEMO_COL = 19; // S열
+
+function refreshCompareMemo_() {
+  var sh = sheet_(SH.cmp);
+  if (!sh) return;
+  var ym = String(sh.getRange('B3').getDisplayValue()).trim();
+  var name = String(sh.getRange('E3').getDisplayValue()).trim();
+  var last = Math.max(sh.getLastRow(), CMP_FIRST_ROW);
+  var keys = sh.getRange(CMP_FIRST_ROW, 1, last - CMP_FIRST_ROW + 1, 3).getDisplayValues();
+  var n = 0;
+  while (n < keys.length && /^\d{4}-\d{2}-\d{2}$/.test(keys[n][0])) n++;
+  var notes = {};
+  readRows_(SH.att).forEach(function (r) {
+    if (String(r[2]).trim() === name && normDate_(r[0]).slice(0, 7) === ym && r[7]) notes[normDate_(r[0]) + '|' + r[1]] = r[7];
+  });
+  var clearRows = last - CMP_FIRST_ROW + 1;
+  sh.getRange(CMP_FIRST_ROW, CMP_MEMO_COL, clearRows, 1).clearContent().clearDataValidations();
+  if (!n) return;
+  var vals = keys.slice(0, n).map(function (k) { return [notes[k[0] + '|' + k[2]] || '']; });
+  var rule = SpreadsheetApp.newDataValidation().requireValueInList(NOTE_OPTIONS, true).setAllowInvalid(true)
+    .setHelpText('30분/1시간 휴게 없이 근무를 고르면 인정·급여에 더해져요. 그 밖의 내용은 직접 적으면 기록만 남아요.').build();
+  sh.getRange(CMP_FIRST_ROW, CMP_MEMO_COL, n, 1).setDataValidation(rule).setValues(vals);
+}
+
+function onCompareEdit_(e) {
+  var sh = e.range.getSheet();
+  var a1 = e.range.getA1Notation();
+  if (a1 === 'B3' || a1 === 'E3') { SpreadsheetApp.flush(); refreshCompareMemo_(); return; }
+  if (e.range.getColumn() !== CMP_MEMO_COL || e.range.getNumColumns() !== 1 || e.range.getRow() < CMP_FIRST_ROW) return;
+  var name = String(sh.getRange('E3').getDisplayValue()).trim();
+  var keys = sh.getRange(e.range.getRow(), 1, e.range.getNumRows(), 3).getDisplayValues();
+  var notes = e.range.getDisplayValues();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var months = {};
+  try {
+    var att = sheet_(SH.att);
+    var rows = readRows_(SH.att);
+    keys.forEach(function (k, i) {
+      var date = k[0], store = k[2];
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+      var note = String(notes[i][0] || '').trim();
+      if (note === '직접 입력') return;   // 안내 문구만 고른 경우는 저장하지 않음
+      var idx = -1;
+      for (var j = 0; j < rows.length; j++) {
+        if (normDate_(rows[j][0]) === date && rows[j][1] === store && String(rows[j][2]).trim() === name) { idx = j; break; }
+      }
+      if (idx >= 0) att.getRange(idx + 2, 8).setNumberFormat('@').setValue(note);
+      else if (note) { appendRow_(SH.att, [date, store, name, '', '', '', '', note]); rows.push([date, store, name, '', '', '', '', note]); }
+      months[date.slice(0, 7)] = 1;
+    });
+  } finally { lock.releaseLock(); }
+  Object.keys(months).forEach(function (ym) { rebuildMonth_(ym); });
 }
 
 /* =========================================================
@@ -773,10 +848,10 @@ function checkIn(req) {
     } else if (kind === '출근') {
       if (idx >= 0 && rows[idx][3]) { result = '유지'; recorded = fmtMin_(toMin_(rows[idx][3])); }
       else if (idx >= 0) { sh.getRange(idx + 2, 4).setNumberFormat('@').setValue(hm); result = '기록'; }
-      else { appendRow_(SH.att, [today, store.name, name, hm, '', '', '']); result = '기록'; }
+      else { appendRow_(SH.att, [today, store.name, name, hm, '', '', '', '']); result = '기록'; }
     } else {
       if (idx >= 0) { result = rows[idx][4] ? '갱신' : '기록'; sh.getRange(idx + 2, 5).setNumberFormat('@').setValue(hm); }
-      else { appendRow_(SH.att, [today, store.name, name, '', hm, '', '']); result = '기록(출근없음)'; }
+      else { appendRow_(SH.att, [today, store.name, name, '', hm, '', '', '']); result = '기록(출근없음)'; }
     }
     appendRow_(SH.log, [stamp, store.name, name, kind === '휴게' ? '휴게' + breakState : kind, result, String(lat), String(lng), String(acc), String(dist)]);
     SpreadsheetApp.flush();
@@ -1031,7 +1106,7 @@ function saveAttendance(pin, date, store, name, tin, tout, memo, viewYm, brk) {
     var keepMemo = memo ? String(memo) : (/^자동입력/.test(String(old[5] || '')) ? '관리자 수정' : (old[5] || ''));
     var keepBrk = brk != null ? String(brk).trim() : (old[6] || '');
     if (a != null || b != null) {
-      rows.push([date, store, name, fmtMin_(a), fmtMin_(b), keepMemo, keepBrk]);
+      rows.push([date, store, name, fmtMin_(a), fmtMin_(b), keepMemo, keepBrk, old[7] || '']);
     }
     rows.sort(function (x, y) { return normDate_(x[0]) < normDate_(y[0]) ? -1 : normDate_(x[0]) > normDate_(y[0]) ? 1 : 0; });
     writeRows_(SH.att, rows);
