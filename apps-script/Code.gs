@@ -456,15 +456,9 @@ function evaluate_(g, ctx) {
   if (cap != null) ruleBreak = Math.min(ruleBreak, cap);
   var brks = storeNoBreak ? [] : parseBreaks_(g.att && g.att.brk);
   var breakOpen = brks.length > 0 && brks[brks.length - 1][1] == null && toMin_(g.att && g.att.out) == null;
-  // 휴게 끝을 안 찍고 퇴근한 휴게는 길이를 알 수 없으니 빼지 않음 (규칙 휴게만 적용)
-  var recBreak = brks.reduce(function (a, b) {
-    var e = b[1];
-    if (e == null) return a;
-    var s0 = tin != null ? Math.max(b[0], tin) : b[0], e0 = tout != null ? Math.min(e, tout) : e;
-    return a + Math.max(0, e0 - s0);
-  }, 0);
-  var breakUsed = Math.max(ruleBreak, recBreak);
-  var actual = tin != null && tout != null && tout > tin ? Math.max(0, tout - tin - recBreak) : null;
+  // 계산에는 규칙 휴게만 사용 (찍은 휴게는 참고용 기록). 휴게를 못 했거나 더 한 날은 근무메모로 조정
+  var breakUsed = ruleBreak;
+  var actual = tin != null && tout != null && tout > tin ? tout - tin : null;
   // 인정: 예정보다 '인정유예' 미만으로 늦게 오거나 일찍 간 건 예정대로 인정 (각각 따로 판단)
   var cg = ctx.settings.creditGrace || 0;
   var cIn = tin != null && S != null && tin > S && tin - S < cg ? S : tin;

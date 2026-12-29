@@ -141,9 +141,10 @@ console.log('\n✅ 모든 로직 테스트 통과');
   r = ci('2026-10-21T10:00:00', '성광', '휴게'); assert.strictEqual(r.breakState, '시작'); assert.ok(r.work.status.includes('휴게중'), r.work.status);
   r = ci('2026-10-21T10:40:00', '성광', '휴게'); assert.strictEqual(r.breakState, '끝'); assert.strictEqual(r.work.status, '근무중');
   r = ci('2026-10-21T14:00:00', '성광', '퇴근');
-  // 실근무: 6:48~14:00 = 432 - 40(휴게) = 392 / 인정: 7:00~14:00 = 420 - max(30,40)=380 / 예정 420-30 = 390
-  assert.strictEqual(r.work.actual, 392); assert.strictEqual(r.work.planned, 360);
+  // 실근무: 6:48~14:00 = 432 (찍은 휴게는 참고용) / 인정: 7:00~14:00 = 420 - 규칙 60 = 360
+  assert.strictEqual(r.work.actual, 432); assert.strictEqual(r.work.planned, 360);
   const w = env3.computeRange_('2026-10-21', '2026-10-21').find(x => x.name === '성광');
+  assert.strictEqual(w.breaks, '10:00-10:40');
   assert.strictEqual(w.credited, 360); assert.strictEqual(w.breakMin, 60);
   console.log('성광 7h 근무 · 휴게 40분 찍음 → 예정', w.planned, '/ 인정', w.credited, '/ 휴게', w.breakMin);
   // 휴게 안 찍어도 5시간 이상이면 30분 차감
