@@ -455,9 +455,10 @@ function evaluate_(g, ctx) {
   var ruleBreak = st.type !== '직원' && !storeNoBreak ? breakFor_(planned, ctx.settings) : 0;
   if (cap != null) ruleBreak = Math.min(ruleBreak, cap);
   var brks = storeNoBreak ? [] : parseBreaks_(g.att && g.att.brk);
-  var breakOpen = brks.length > 0 && brks[brks.length - 1][1] == null;
+  var breakOpen = brks.length > 0 && brks[brks.length - 1][1] == null && toMin_(g.att && g.att.out) == null;
+  // 휴게 끝을 안 찍고 퇴근한 휴게는 길이를 알 수 없으니 빼지 않음 (규칙 휴게만 적용)
   var recBreak = brks.reduce(function (a, b) {
-    var e = b[1] != null ? b[1] : tout;
+    var e = b[1];
     if (e == null) return a;
     var s0 = tin != null ? Math.max(b[0], tin) : b[0], e0 = tout != null ? Math.min(e, tout) : e;
     return a + Math.max(0, e0 - s0);
